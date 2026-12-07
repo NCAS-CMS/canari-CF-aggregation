@@ -68,13 +68,13 @@ def test_yearly_outputs_contain_twelve_corrected_months(suite):
 
     output_dir = suite / "1950"
     expected_names = {
-        f"cv575a_1_{product}_{name}_heavyside_corrected.nc"
+        f"cv575a_1_{product}_{name}_heaviside_corrected.nc"
         for product, names in extract.PRODUCT_VARIABLES.items()
         for name in names
     }
     assert {path.name for path in output_dir.glob("*.nc")} == expected_names
     fields = cf.read(
-        str(output_dir / "cv575a_1_day_m01s30i201_3_heavyside_corrected.nc"),
+        str(output_dir / "cv575a_1_day_m01s30i201_3_heaviside_corrected.nc"),
         aggregate=False,
     )
     assert len(fields) == 1
@@ -111,3 +111,18 @@ def test_missing_heavyside_skips_entire_annual_diagnostic(suite, capsys, monkeyp
     extract.process_year(suite, 1950)
     assert not list((suite / "1950").glob("*.nc"))
     assert "no matching heavyside grid" in capsys.readouterr().out
+
+
+def test_job_index_processes_one_diagnostic_independently(suite):
+    unrelated = suite / "1950" / "cv575a_1_day_m01s30i201_3_heaviside_corrected.nc"
+    unrelated.parent.mkdir()
+    unrelated.write_text("existing output")
+
+    extract.process_year(suite, 1950, job_index=0)
+
+    output = suite / "1950" / "cv575a_1_6hr_pt_m01s30i201_8_heaviside_corrected.nc"
+    assert output.exists()
+    assert unrelated.read_text() == "existing output"
+    assert len(list((suite / "1950").glob("*.nc"))) == 2
+    with pytest.raises(ValueError, match="Job index"):
+        extract.process_year(suite, 1950, job_index=17)

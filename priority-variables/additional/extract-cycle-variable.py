@@ -3,7 +3,7 @@
 """Create yearly heavyside-corrected diagnostics from monthly cycle files.
 
 The four cycle directories for a year must contain all twelve monthly files.
-Outputs are written to <suite_dir>/<year>, one *_heavyside_corrected.nc
+Outputs are written to <suite_dir>/<year>, one *_heaviside_corrected.nc
 file per listed diagnostic.
 Zero or missing heavyside values yield missing results. Diagnostics without a
 matching heavyside field in any month are skipped for the whole year.
@@ -72,11 +72,24 @@ def read_field(path: Path, name: str):
     return fields[0]
 
 
-def process_year(suite_dir: Path, year: int) -> None:
+def process_year(suite_dir: Path, year: int, job_index: int | None = None) -> None:
     """Process all twelve months, writing one file per diagnostic."""
+    diagnostics = [
+        (product, name)
+        for product, names in PRODUCT_VARIABLES.items()
+        for name in names
+    ]
+    if job_index is not None:
+        if not 0 <= job_index < len(diagnostics):
+            raise ValueError(f"Job index must be between 0 and {len(diagnostics) - 1}")
+        product, name = diagnostics[job_index]
+        selected = {product: (name,)}
+    else:
+        selected = PRODUCT_VARIABLES
+
     inputs = {}
     source_prefix = None
-    for product, names in PRODUCT_VARIABLES.items():
+    for product, names in selected.items():
         months = []
         for month in range(1, 13):
             cycle_month = ((month - 1) // 3) * 3 + 1
@@ -101,10 +114,10 @@ def process_year(suite_dir: Path, year: int) -> None:
 
     output_dir = suite_dir / f"{year:04d}"
     jobs = []
-    for product, names in PRODUCT_VARIABLES.items():
+    for product, names in selected.items():
         for name in names:
             if all(name in pairs for _, pairs in inputs[product]):
-                output = output_dir / f"{source_prefix}_{product}_{name}_heavyside_corrected.nc"
+                output = output_dir / f"{source_prefix}_{product}_{name}_heaviside_corrected.nc"
                 jobs.append((name, inputs[product], output))
 
     existing = [str(output) for _, _, output in jobs if output.exists() or output.is_symlink()]
@@ -143,12 +156,22 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("suite_dir", type=Path, help="Suite directory, e.g. u-cv575")
     parser.add_argument("--year", type=int, required=True, help="Year to process, e.g. 1950")
+    parser.add_argument(
+        "--job-index", type=int, help="Process only the diagnostic at this zero-based index"
+    )
+    parser.add_argument(
+        "--job-count", type=int, help="Expected number of diagnostics in the job array"
+    )
     args = parser.parse_args()
     if not args.suite_dir.is_dir():
         parser.error(f"suite directory does not exist: {args.suite_dir}")
     if not 1 <= args.year <= 9999:
         parser.error("year must be between 1 and 9999")
-    process_year(args.suite_dir, args.year)
+    if args.job_count is not None and args.job_count != sum(map(len, PRODUCT_VARIABLES.values())):
+        parser.error("job array size does not match the number of diagnostics")
+    if args.job_index is not None and not 0 <= args.job_index < sum(map(len, PRODUCT_VARIABLES.values())):
+        parser.error("job index is outside the range of diagnostics")
+    process_year(args.suite_dir, args.year, args.job_index)
 
 
 if __name__ == "__main__":
