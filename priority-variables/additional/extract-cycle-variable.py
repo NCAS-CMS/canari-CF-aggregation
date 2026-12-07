@@ -1,12 +1,12 @@
 #!/usr/bin/env python
 
-"""Divide m01s30i20* diagnostics by matching m01s30i301 heavyside fields.
+"""Create yearly heavyside-corrected diagnostics from monthly cycle files.
 
-Each matched diagnostic produces a separate
-*_<variable>_heavyside_corrected.nc file in the cycle directory. Daily, daily
-zonal, monthly, and monthly zonal inputs are processed. Fields without
-matching dimensions are reported and skipped; zero or missing heavyside
-values yield missing results.
+The four cycle directories for a year must contain all twelve monthly files.
+Outputs are written to <suite_dir>/<year>, one *_heavyside_corrected.nc
+file per listed diagnostic.
+Zero or missing heavyside values yield missing results. Diagnostics without a
+matching heavyside field in any month are skipped for the whole year.
 """
 
 import argparse
@@ -17,40 +17,46 @@ import cf
 import netCDF4
 
 
-DIAGNOSTIC = re.compile(r"m01s30i20\d(?:_\d+)?\Z")
+PRODUCT_VARIABLES = {
+    "6hr_pt": ("m01s30i201_8", "m01s30i202_8", "m01s30i204_4",
+               "m01s30i205_4", "m01s30i207_2"),
+    "day": ("m01s30i201_3", "m01s30i202_3", "m01s30i204_3", "m01s30i207"),
+    "day_z": ("m01s30i201_5", "m01s30i202_5"),
+    "mon": ("m01s30i201", "m01s30i202", "m01s30i204"),
+    "mon_z": ("m01s30i201_2", "m01s30i202_2", "m01s30i204_2"),
+}
 HEAVYSIDE = re.compile(r"m01s30i301(?:_\d+)?\Z")
 
 
-def matching_variables(path: Path):
-    """Find diagnostics and heavyside fields with identical dimensions."""
+def matching_variables(path: Path, names):
+    """Find heavyside fields with exactly the same dimensions as each diagnostic."""
     with netCDF4.Dataset(path) as dataset:
-        diagnostics = {
-            name: variable.dimensions
-            for name, variable in dataset.variables.items()
-            if DIAGNOSTIC.fullmatch(name)
-        }
+        missing = [name for name in names if name not in dataset.variables]
+        if missing:
+            raise ValueError(f"Missing diagnostics in {path}: {', '.join(missing)}")
+
         heavyside = {
             name: variable.dimensions
             for name, variable in dataset.variables.items()
             if HEAVYSIDE.fullmatch(name)
         }
-
-    pairs = []
-    for name, dimensions in diagnostics.items():
-        matches = [
-            mask_name for mask_name, mask_dimensions in heavyside.items()
-            if dimensions == mask_dimensions
-        ]
-        if not matches:
-            print(f"Skipping {path.name}: {name} has no matching heavyside grid")
-        elif len(matches) > 1:
-            raise ValueError(
-                f"Ambiguous heavyside fields for {name} in {path}: "
-                f"{', '.join(matches)}"
-            )
-        else:
-            pairs.append((name, matches[0]))
-    return pairs
+        pairs = {}
+        for name in names:
+            dimensions = dataset.variables[name].dimensions
+            matches = [
+                mask_name for mask_name, mask_dimensions in heavyside.items()
+                if dimensions == mask_dimensions
+            ]
+            if len(matches) > 1:
+                raise ValueError(
+                    f"Ambiguous heavyside fields for {name} in {path}: "
+                    f"{', '.join(matches)}"
+                )
+            if matches:
+                pairs[name] = matches[0]
+            else:
+                print(f"Skipping {name} for the year: no matching heavyside grid in {path}")
+        return pairs
 
 
 def read_field(path: Path, name: str):
@@ -66,82 +72,83 @@ def read_field(path: Path, name: str):
     return fields[0]
 
 
-def output_path(path: Path, variable: str) -> Path:
-    return path.with_name(f"{path.stem}_{variable}_heavyside_corrected.nc")
-
-
-def process_file(path: Path, pairs) -> None:
-    """Write each corrected diagnostic, masking zero and missing values."""
-    masks = {}
-    for name, mask_name in pairs:
-        if mask_name not in masks:
-            heavyside = read_field(path, mask_name)
-            if not heavyside.Units.equals(cf.Units("1")):
-                raise ValueError(f"Heavyside field {mask_name} in {path} is not dimensionless")
-            masks[mask_name] = heavyside.where(cf.eq(0), x=cf.masked)
-
-        diagnostic = read_field(path, name)
-        result = diagnostic / masks[mask_name]
-        comment = diagnostic.get_property("comment", "")
-        result.set_property(
-            "comment",
-            f"{comment + ' ' if comment else ''}"
-            f"Divided by {mask_name}; zero heavyside values are masked.",
-        )
-        destination = output_path(path, name)
-        print(f"Writing {destination}")
-        cf.write(result, str(destination), compress=1, overwrite=False)
-
-    if not pairs:
-        print(f"No matching diagnostics in {path}; no output written")
-
-
-def process_cycle(cycle_dir: Path) -> None:
-    """Create one file per input diagnostic, without overwriting outputs."""
-    product_types = ("day", "day_z", "mon", "mon_z")
-    inputs = []
+def process_year(suite_dir: Path, year: int) -> None:
+    """Process all twelve months, writing one file per diagnostic."""
+    inputs = {}
     source_prefix = None
-    for product_type in product_types:
-        marker = f"_{product_type}__"
-        filename_pattern = re.compile(
-            rf".*_{re.escape(product_type)}__\d{{6}}-\d{{6}}\.nc\Z"
-        )
-        files = sorted(
-            path for path in cycle_dir.glob(f"*_{product_type}__*.nc")
-            if filename_pattern.fullmatch(path.name)
-        )
-        if not files:
-            raise FileNotFoundError(f"No {product_type} input files found in {cycle_dir}")
-        prefixes = {path.name.split(marker, maxsplit=1)[0] for path in files}
-        if len(prefixes) != 1:
-            raise ValueError(f"Expected one run/member in {cycle_dir}: {sorted(prefixes)}")
-        prefix = prefixes.pop()
-        if source_prefix is not None and prefix != source_prefix:
-            raise ValueError(f"Product types have different run/member prefixes: {source_prefix}, {prefix}")
-        source_prefix = prefix
-        inputs.extend(files)
+    for product, names in PRODUCT_VARIABLES.items():
+        months = []
+        for month in range(1, 13):
+            cycle_month = ((month - 1) // 3) * 3 + 1
+            cycle_dir = suite_dir / f"{year:04d}{cycle_month:02d}01T0000Z"
+            date = f"{year:04d}{month:02d}"
+            marker = f"_{product}__"
+            paths = sorted(cycle_dir.glob(f"*{marker}{date}-{date}.nc"))
+            if len(paths) != 1:
+                raise ValueError(
+                    f"Expected one {product} file for {date} in {cycle_dir}; "
+                    f"found {len(paths)}"
+                )
+            path = paths[0]
+            prefix = path.name.split(marker, maxsplit=1)[0]
+            if source_prefix is not None and prefix != source_prefix:
+                raise ValueError(
+                    f"Files have different run/member prefixes: {source_prefix}, {prefix}"
+                )
+            source_prefix = prefix
+            months.append((path, matching_variables(path, names)))
+        inputs[product] = months
 
-    jobs = [(path, matching_variables(path)) for path in inputs]
-    outputs = [output_path(path, name) for path, pairs in jobs for name, _ in pairs]
-    existing = [str(path) for path in outputs if path.exists() or path.is_symlink()]
+    output_dir = suite_dir / f"{year:04d}"
+    jobs = []
+    for product, names in PRODUCT_VARIABLES.items():
+        for name in names:
+            if all(name in pairs for _, pairs in inputs[product]):
+                output = output_dir / f"{source_prefix}_{product}_{name}_heavyside_corrected.nc"
+                jobs.append((name, inputs[product], output))
+
+    existing = [str(output) for _, _, output in jobs if output.exists() or output.is_symlink()]
     if existing:
         raise FileExistsError("Refusing to overwrite existing output file(s): " + ", ".join(existing))
 
-    for path, pairs in jobs:
-        process_file(path, pairs)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    for name, months, output in jobs:
+        fields = cf.FieldList()
+        time_sizes = 0
+        for path, pairs in months:
+            mask_name = pairs[name]
+            heavyside = read_field(path, mask_name)
+            if not heavyside.Units.equals(cf.Units("1")):
+                raise ValueError(f"Heavyside field {mask_name} in {path} is not dimensionless")
+            diagnostic = read_field(path, name)
+            result = diagnostic / heavyside.where(cf.eq(0), x=cf.masked)
+            time_sizes += result.dim("T").size
+            fields.append(result)
+
+        annual = cf.aggregate(fields, ncvar_identities=True, overlap=False)
+        if len(annual) != 1 or annual[0].dim("T").size != time_sizes:
+            raise ValueError(f"Monthly fields for {name} could not be combined into one year")
+        result = annual[0]
+        comment = result.get_property("comment", "")
+        result.set_property(
+            "comment",
+            f"{comment + ' ' if comment else ''}"
+            "Divided by the matching heavyside field; zero heavyside values are masked.",
+        )
+        print(f"Writing {output}")
+        cf.write(result, str(output), compress=1, overwrite=False)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "cycle_dir",
-        type=Path,
-        help="Retrieved cycle directory, e.g. u-cv575/19500101T0000Z",
-    )
+    parser.add_argument("suite_dir", type=Path, help="Suite directory, e.g. u-cv575")
+    parser.add_argument("--year", type=int, required=True, help="Year to process, e.g. 1950")
     args = parser.parse_args()
-    if not args.cycle_dir.is_dir():
-        parser.error(f"cycle directory does not exist: {args.cycle_dir}")
-    process_cycle(args.cycle_dir)
+    if not args.suite_dir.is_dir():
+        parser.error(f"suite directory does not exist: {args.suite_dir}")
+    if not 1 <= args.year <= 9999:
+        parser.error("year must be between 1 and 9999")
+    process_year(args.suite_dir, args.year)
 
 
 if __name__ == "__main__":

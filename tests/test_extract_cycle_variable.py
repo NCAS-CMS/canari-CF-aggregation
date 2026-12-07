@@ -18,14 +18,12 @@ extract = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(extract)
 
 
-def make_file(path, ambiguous=False):
+def make_file(path, names, month, *, mask=True, ambiguous=False):
     with netCDF4.Dataset(path, "w") as dataset:
         for dimension, values in (
-            ("time", [0]),
+            ("time", [(month - 1) * 30 + 15]),
             ("pressure", [1000, 500]),
-            ("other_pressure", [900, 400]),
             ("latitude", [10, 20]),
-            ("other_latitude", [30, 40]),
             ("longitude", [0]),
         ):
             dataset.createDimension(dimension, len(values))
@@ -34,30 +32,17 @@ def make_file(path, ambiguous=False):
         dataset.variables["time"].units = "days since 1950-01-01"
         dataset.variables["time"].standard_name = "time"
         dataset.variables["pressure"].units = "hPa"
-        dataset.variables["other_pressure"].units = "hPa"
         dataset.variables["latitude"].units = "degrees_north"
-        dataset.variables["other_latitude"].units = "degrees_north"
         dataset.variables["longitude"].units = "degrees_east"
-
         dims = ("time", "pressure", "latitude", "longitude")
-        diagnostic = dataset.createVariable("m01s30i201_3", "f4", dims, fill_value=-999)
-        diagnostic.units = "K"
-        diagnostic[:] = [[[[10], [4]], [[2], [-999]]]]
-        second_diagnostic = dataset.createVariable("m01s30i204_3", "f4", dims)
-        second_diagnostic.units = "K"
-        second_diagnostic[:] = 2
-        mask = dataset.createVariable("m01s30i301_4", "f4", dims, fill_value=-999)
-        mask.units = "1"
-        mask[:] = [[[[1], [0.5]], [[0], [1]]]]
-
-        other_dims = ("time", "other_pressure", "latitude", "longitude")
-        other_mask = dataset.createVariable("m01s30i301_6", "f4", other_dims)
-        other_mask.units = "1"
-        other_mask[:] = 0.25
-        unmatched_dims = ("time", "pressure", "other_latitude", "longitude")
-        unmatched = dataset.createVariable("m01s30i202_3", "f4", unmatched_dims)
-        unmatched.units = "K"
-        unmatched[:] = 1
+        for name in names:
+            diagnostic = dataset.createVariable(name, "f4", dims, fill_value=-999)
+            diagnostic.units = "K"
+            diagnostic[:] = [[[[month], [month]], [[month], [-999]]]]
+        if mask:
+            heavyside = dataset.createVariable("m01s30i301_4", "f4", dims, fill_value=-999)
+            heavyside.units = "1"
+            heavyside[:] = [[[[1], [0.5]], [[0], [1]]]]
         if ambiguous:
             duplicate = dataset.createVariable("m01s30i301_7", "f4", dims)
             duplicate.units = "1"
@@ -65,59 +50,64 @@ def make_file(path, ambiguous=False):
 
 
 @pytest.fixture
-def cycle(tmp_path):
-    for product in ("6hr_pt", "day", "day_z", "mon", "mon_z"):
-        make_file(tmp_path / f"cv575a_1_{product}__195001-195001.nc")
+def suite(tmp_path):
+    for month in range(1, 13):
+        cycle_month = ((month - 1) // 3) * 3 + 1
+        cycle = tmp_path / f"1950{cycle_month:02d}01T0000Z"
+        cycle.mkdir(exist_ok=True)
+        for product, names in extract.PRODUCT_VARIABLES.items():
+            path = cycle / f"cv575a_1_{product}__1950{month:02d}-1950{month:02d}.nc"
+            make_file(path, names, month)
     return tmp_path
 
 
-def test_process_cycle_masks_zero_and_corrects_fractions(cycle, capsys):
-    originals = {path: path.read_bytes() for path in cycle.glob("*.nc")}
-    extract.process_cycle(cycle)
+def test_yearly_outputs_contain_twelve_corrected_months(suite):
+    source = suite / "19500101T0000Z/cv575a_1_day__195001-195001.nc"
+    original = source.read_bytes()
+    extract.process_year(suite, 1950)
 
-    for source, contents in originals.items():
-        if "_6hr_pt__" in source.name:
-            assert not list(cycle.glob(f"{source.stem}_*_heavyside_corrected.nc"))
-            assert source.read_bytes() == contents
-            continue
-        output = source.with_name(f"{source.stem}_m01s30i201_3_heavyside_corrected.nc")
-        fields = cf.read(str(output), aggregate=False)
-        assert len(fields) == 1
-        assert fields[0].nc_get_variable() == "m01s30i201_3"
-        values = fields[0].array.reshape(-1)
-        np.testing.assert_array_equal(values[:2], [10, 8])
-        np.testing.assert_array_equal(np.ma.getmaskarray(values), [False, False, True, True])
-        second_output = source.with_name(f"{source.stem}_m01s30i204_3_heavyside_corrected.nc")
-        second_fields = cf.read(str(second_output), aggregate=False)
-        assert len(second_fields) == 1
-        assert second_fields[0].nc_get_variable() == "m01s30i204_3"
-        assert source.read_bytes() == contents
-    assert "m01s30i202_3 has no matching heavyside grid" in capsys.readouterr().out
-
+    output_dir = suite / "1950"
+    expected_names = {
+        f"cv575a_1_{product}_{name}_heavyside_corrected.nc"
+        for product, names in extract.PRODUCT_VARIABLES.items()
+        for name in names
+    }
+    assert {path.name for path in output_dir.glob("*.nc")} == expected_names
+    fields = cf.read(
+        str(output_dir / "cv575a_1_day_m01s30i201_3_heavyside_corrected.nc"),
+        aggregate=False,
+    )
+    assert len(fields) == 1
+    assert fields[0].nc_get_variable() == "m01s30i201_3"
+    values = fields[0].array.reshape(12, 4)
+    np.testing.assert_array_equal(values[:, 0], np.arange(1, 13))
+    np.testing.assert_array_equal(values[:, 1], np.arange(1, 13) * 2)
+    assert np.ma.getmaskarray(values)[:, 2:].all()
+    assert source.read_bytes() == original
     with pytest.raises(FileExistsError, match="Refusing to overwrite"):
-        extract.process_cycle(cycle)
+        extract.process_year(suite, 1950)
 
 
-def test_ambiguous_matching_heavyside_stops_before_writing(cycle):
-    path = cycle / "cv575a_1_mon__195001-195001.nc"
-    make_file(path, ambiguous=True)
+def test_missing_month_stops_before_writing(suite):
+    path = suite / "19500401T0000Z/cv575a_1_day__195005-195005.nc"
+    path.unlink()
+    with pytest.raises(ValueError, match="195005"):
+        extract.process_year(suite, 1950)
+    assert not (suite / "1950").exists()
+
+
+def test_ambiguous_heavyside_stops_before_writing(suite):
+    path = suite / "19500401T0000Z/cv575a_1_mon__195004-195004.nc"
+    make_file(path, extract.PRODUCT_VARIABLES["mon"], 4, ambiguous=True)
     with pytest.raises(ValueError, match="Ambiguous heavyside fields"):
-        extract.process_cycle(cycle)
-    assert not list(cycle.glob("*_heavyside_corrected.nc"))
+        extract.process_year(suite, 1950)
+    assert not (suite / "1950").exists()
 
 
-def test_six_hourly_input_is_not_required(cycle):
-    (cycle / "cv575a_1_6hr_pt__195001-195001.nc").unlink()
-    extract.process_cycle(cycle)
-    assert len(list(cycle.glob("*_heavyside_corrected.nc"))) == 8
-
-
-def test_missing_heavyside_value_is_masked(cycle):
-    source = cycle / "cv575a_1_mon_z__195001-195001.nc"
-    with netCDF4.Dataset(source, "a") as dataset:
-        dataset.variables["m01s30i301_4"][0, 0, 1, 0] = -999
-
-    output = source.with_name(f"{source.stem}_m01s30i201_3_heavyside_corrected.nc")
-    extract.process_file(source, extract.matching_variables(source))
-    values = cf.read(str(output), aggregate=False)[0].array.reshape(-1)
-    np.testing.assert_array_equal(np.ma.getmaskarray(values), [False, True, True, True])
+def test_missing_heavyside_skips_entire_annual_diagnostic(suite, capsys, monkeypatch):
+    monkeypatch.setattr(extract, "PRODUCT_VARIABLES", {"mon_z": ("m01s30i201_2",)})
+    path = suite / "19500401T0000Z/cv575a_1_mon_z__195004-195004.nc"
+    make_file(path, ("m01s30i201_2",), 4, mask=False)
+    extract.process_year(suite, 1950)
+    assert not list((suite / "1950").glob("*.nc"))
+    assert "no matching heavyside grid" in capsys.readouterr().out
