@@ -7,10 +7,12 @@ Outputs are written to <suite_dir>/<year>, one *_heaviside_corrected.nc
 file per listed diagnostic.
 Zero or missing heavyside values yield missing results. Diagnostics without a
 matching heavyside field in any month are skipped for the whole year.
+Existing output files are replaced only after the new output is written.
 """
 
 import argparse
 import re
+import tempfile
 from pathlib import Path
 
 import cf
@@ -120,10 +122,6 @@ def process_year(suite_dir: Path, year: int, job_index: int | None = None) -> No
                 output = output_dir / f"{source_prefix}_{product}_{name}_heaviside_corrected.nc"
                 jobs.append((name, inputs[product], output))
 
-    existing = [str(output) for _, _, output in jobs if output.exists() or output.is_symlink()]
-    if existing:
-        raise FileExistsError("Refusing to overwrite existing output file(s): " + ", ".join(existing))
-
     output_dir.mkdir(parents=True, exist_ok=True)
     for name, months, output in jobs:
         fields = cf.FieldList()
@@ -149,7 +147,10 @@ def process_year(suite_dir: Path, year: int, job_index: int | None = None) -> No
             "Divided by the matching heavyside field; zero heavyside values are masked.",
         )
         print(f"Writing {output}")
-        cf.write(result, str(output), compress=1, overwrite=False)
+        with tempfile.TemporaryDirectory(dir=output_dir, prefix=f".{output.name}.") as directory:
+            temporary_output = Path(directory) / output.name
+            cf.write(result, str(temporary_output), compress=1, overwrite=False)
+            temporary_output.replace(output)
 
 
 def main() -> None:

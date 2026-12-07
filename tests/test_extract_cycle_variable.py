@@ -1,4 +1,6 @@
 import importlib.util
+import os
+import subprocess
 from pathlib import Path
 
 import cf
@@ -84,8 +86,6 @@ def test_yearly_outputs_contain_twelve_corrected_months(suite):
     np.testing.assert_array_equal(values[:, 1], np.arange(1, 13) * 2)
     assert np.ma.getmaskarray(values)[:, 2:].all()
     assert source.read_bytes() == original
-    with pytest.raises(FileExistsError, match="Refusing to overwrite"):
-        extract.process_year(suite, 1950)
 
 
 def test_missing_month_stops_before_writing(suite):
@@ -126,3 +126,45 @@ def test_job_index_processes_one_diagnostic_independently(suite):
     assert len(list((suite / "1950").glob("*.nc"))) == 2
     with pytest.raises(ValueError, match="Job index"):
         extract.process_year(suite, 1950, job_index=17)
+
+
+def test_existing_output_is_replaced_only_after_success(suite, monkeypatch):
+    output = suite / "1950" / "cv575a_1_6hr_pt_m01s30i201_8_heaviside_corrected.nc"
+    output.parent.mkdir()
+    output.write_text("previous output")
+    real_write = extract.cf.write
+
+    def fail_write(*args, **kwargs):
+        raise OSError("write failed")
+
+    monkeypatch.setattr(extract.cf, "write", fail_write)
+    with pytest.raises(OSError, match="write failed"):
+        extract.process_year(suite, 1950, job_index=0)
+    assert output.read_text() == "previous output"
+    assert list(output.parent.iterdir()) == [output]
+
+    monkeypatch.setattr(extract.cf, "write", real_write)
+    extract.process_year(suite, 1950, job_index=0)
+    assert extract.read_field(output, "m01s30i201_8").dim("T").size == 12
+
+
+def test_batch_single_task_retry_uses_full_diagnostic_count(tmp_path):
+    python = tmp_path / "python"
+    python.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+    python.chmod(0o755)
+    batch = SCRIPT.with_name("batch-heaviside.sl")
+    environment = os.environ | {
+        "PATH": f"{tmp_path}:{os.environ['PATH']}",
+        "suite_dir": "u-cv575",
+        "year": "1950",
+        "CONDA_DEFAULT_ENV": "cfa_env",
+        "SLURM_ARRAY_TASK_ID": "0",
+        "SLURM_ARRAY_TASK_COUNT": "1",
+    }
+
+    result = subprocess.run(
+        ["bash", str(batch)], env=environment, capture_output=True, text=True, check=True
+    )
+    arguments = result.stdout.splitlines()
+    assert arguments[arguments.index("--job-index") + 1] == "0"
+    assert arguments[arguments.index("--job-count") + 1] == "17"

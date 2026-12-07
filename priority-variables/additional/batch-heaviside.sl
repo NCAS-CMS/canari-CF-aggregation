@@ -21,4 +21,4 @@ if [[ "${CONDA_DEFAULT_ENV:-}" != cfa_env ]]; then
 fi
 
 python -u extract-cycle-variable.py "$suite_dir" --year "$year" \
-    --job-index "${SLURM_ARRAY_TASK_ID:?}" --job-count "${SLURM_ARRAY_TASK_COUNT:?}"
+    --job-index "${SLURM_ARRAY_TASK_ID:?}" --job-count 17
