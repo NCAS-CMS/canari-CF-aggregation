@@ -1,11 +1,11 @@
 #!/bin/bash
 #SBATCH --account=canari
-#SBATCH --partition=debug
-#SBATCH --qos=debug
+#SBATCH --partition=standard
+#SBATCH --qos=standard
 #SBATCH --job-name=heaviside
 #SBATCH --array=0-16%2
 #SBATCH --cpus-per-task=1
-#SBATCH --mem=200G
+#SBATCH --mem=128G
 #SBATCH --time=01:00:00
 #SBATCH --output=%x_%A_%a.out
 #SBATCH --error=%x_%A_%a.err
