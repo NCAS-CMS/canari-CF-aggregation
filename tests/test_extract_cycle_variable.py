@@ -168,3 +168,61 @@ def test_batch_single_task_retry_uses_full_diagnostic_count(tmp_path):
     arguments = result.stdout.splitlines()
     assert arguments[arguments.index("--job-index") + 1] == "0"
     assert arguments[arguments.index("--job-count") + 1] == "17"
+
+
+def test_heaviside_correction_masks_unphysical_temperature():
+    """Test that Heaviside correction masks unphysical temperature values.
+    
+    This test validates that the monthly temperature variable (m01s30i204)
+    has unphysical values (<100K) in the original file that are properly
+    masked by the Heaviside correction process. Only tests the monthly
+    temperature variable to keep test time reasonable for many ensemble members.
+    
+    This test requires actual processed data from the reference directory.
+    """
+    orig_file = Path("/gws/ssde/j25b/canari/shared/large-ensemble/priority/HIST2/1/ATM/yearly/1950/cv575a_1_mon_m01s30i204.nc")
+    corr_file = Path("priority-variables/additional/u-cv575/1950/cv575a_1_mon_m01s30i204_heaviside_corrected.nc")
+    
+    # Skip test if files don't exist
+    if not orig_file.exists() or not corr_file.exists():
+        pytest.skip(f"Reference files not available")
+    
+    with netCDF4.Dataset(orig_file) as ds_orig, netCDF4.Dataset(corr_file) as ds_corr:
+        orig_data = ds_orig.variables['m01s30i204'][:]
+        corr_data = ds_corr.variables['m01s30i204'][:]
+        
+        # Physical temperature range for the troposphere/stratosphere
+        # Values < 100 K are unphysical (likely instrumental error or missing data)
+        UNPHYSICAL = orig_data < 100
+        total_unphysical = np.sum(UNPHYSICAL)
+        
+        # Skip test if there are no unphysical values to mask
+        if total_unphysical == 0:
+            pytest.skip("No unphysical values found in original file")
+        
+        # Corrected file must be a masked array to properly mask unphysical values
+        assert isinstance(corr_data, np.ma.MaskedArray), \
+            "Corrected data must be a masked array"
+        
+        corrected_mask = corr_data.mask
+        
+        # Check how many unphysical points are masked
+        masked_unphysical = np.sum(UNPHYSICAL & corrected_mask)
+        masking_ratio = masked_unphysical / total_unphysical
+        
+        # At least 50% of unphysical values should be masked
+        assert masking_ratio >= 0.5, \
+            f"Only {100*masking_ratio:.1f}% of unphysical values are masked; " \
+            f"expected at least 50%"
+        
+        # Check that no valid points were incorrectly masked
+        VALID_RANGE = (orig_data >= 100) & (orig_data <= 350)
+        valid_masked = np.sum(VALID_RANGE & corrected_mask)
+        total_valid = np.sum(VALID_RANGE)
+        
+        # Allow at most 10% false positive rate on valid values
+        if total_valid > 0:
+            false_positive_rate = valid_masked / total_valid
+            assert false_positive_rate <= 0.1, \
+                f"Too many valid values masked: {100*false_positive_rate:.1f}% " \
+                f"(expected <= 10%)"
