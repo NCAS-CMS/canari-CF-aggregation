@@ -15,10 +15,8 @@ set -euo pipefail
 : "${suite_dir:?Set suite_dir to the suite directory}"
 : "${year:?Set year to the year to process}"
 
-if [[ "${CONDA_DEFAULT_ENV:-}" != cfa_env ]]; then
-    echo "Activate cfa_env before submitting this job." >&2
-    exit 1
-fi
+eval "$(conda shell.bash hook)"
+conda activate cfa_env
 
 python -u extract-cycle-variable.py "$suite_dir" --year "$year" \
     --job-index "${SLURM_ARRAY_TASK_ID:?}" --job-count 17

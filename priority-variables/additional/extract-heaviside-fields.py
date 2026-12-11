@@ -3,8 +3,9 @@
 """Extract all Heaviside fields (s30i301) from monthly cycle files for a year.
 
 For each month, extracts all variables matching s30i301 from each product file
-(6hr_pt, day, day_z, mon, mon_z) and writes them to individual monthly files in
-the output year directory. Variables with the same name are combined across products.
+(6hr_pt, day, day_z, mon, mon_z) and combines them into individual monthly files.
+Then combines all 12 monthly files into a single yearly file and removes the
+monthly constituent files.
 """
 
 import argparse
@@ -21,11 +22,12 @@ HEAVISIDE_PATTERN = re.compile(r".*s30i301.*")
 
 
 def extract_heaviside_fields(suite_dir: Path, year: int) -> None:
-    """Extract all Heaviside fields (s30i301) from each month and write to output directory."""
+    """Extract all Heaviside fields (s30i301) from each month and combine into yearly file."""
     output_dir = suite_dir / f"{year:04d}"
     output_dir.mkdir(parents=True, exist_ok=True)
     
     source_prefix = None
+    monthly_files = []
     
     # Iterate through 12 months
     for month in range(1, 13):
@@ -93,9 +95,52 @@ def extract_heaviside_fields(suite_dir: Path, year: int) -> None:
                 temporary_output = Path(directory) / output_file.name
                 cf.write(result, str(temporary_output), compress=1, overwrite=False)
                 temporary_output.replace(output_file)
+            monthly_files.append(output_file)
             print(f"  Successfully wrote {output_file}")
         else:
             print(f"No Heaviside fields found for {date}")
+    
+    # Combine all monthly files into a single yearly file
+    if monthly_files:
+        print(f"\nCombining {len(monthly_files)} monthly files into yearly file...")
+        all_yearly_fields = cf.FieldList()
+        
+        for monthly_file in monthly_files:
+            try:
+                fields = cf.read(
+                    str(monthly_file),
+                    aggregate=False,
+                    dask_chunks=None,
+                    store_dataset_chunks=False,
+                )
+                all_yearly_fields.extend(fields)
+            except Exception as e:
+                print(f"Warning: Could not read {monthly_file}: {e}")
+        
+        if all_yearly_fields:
+            # Aggregate all yearly fields
+            annual = cf.aggregate(all_yearly_fields, ncvar_identities=True, overlap=False)
+            if len(annual) != 1:
+                print(f"Warning: Got {len(annual)} fields after final aggregation")
+            
+            result = annual[0] if len(annual) == 1 else cf.FieldList(annual)
+            
+            yearly_file = output_dir / f"{source_prefix}_heaviside_all_{year:04d}.nc"
+            print(f"Writing {yearly_file}")
+            with tempfile.TemporaryDirectory(dir=output_dir, prefix=f".{yearly_file.name}.") as directory:
+                temporary_output = Path(directory) / yearly_file.name
+                cf.write(result, str(temporary_output), compress=1, overwrite=False)
+                temporary_output.replace(yearly_file)
+            print(f"Successfully created {yearly_file}")
+            
+            # Remove constituent monthly files
+            print(f"\nRemoving {len(monthly_files)} monthly constituent files...")
+            for monthly_file in monthly_files:
+                monthly_file.unlink()
+                print(f"  Deleted {monthly_file.name}")
+            print("Done!")
+        else:
+            print("Warning: No fields found in monthly files for final aggregation")
 
 
 def main() -> None:
