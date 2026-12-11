@@ -1,0 +1,93 @@
+Ben's full output sample ---> /gws/ssde/j25b/canari/users/bjharvey/regmod/testing_plots/le_data/sample
+
+$ ls *nc
+cv575a_1_6hr_pt_m01s30i201_8.nc  cv575a_1_day_z_m01s30i201_5.nc
+cv575a_1_6hr_pt_m01s30i202_8.nc  cv575a_1_day_z_m01s30i202_5.nc
+cv575a_1_6hr_pt_m01s30i204_4.nc  cv575a_1_mon_m01s30i201.nc
+cv575a_1_6hr_pt_m01s30i205_4.nc  cv575a_1_mon_m01s30i202.nc
+cv575a_1_6hr_pt_m01s30i207_2.nc  cv575a_1_mon_m01s30i204.nc
+cv575a_1_day_m01s30i201_3.nc     cv575a_1_mon_z_m01s30i201_2.nc
+cv575a_1_day_m01s30i202_3.nc     cv575a_1_mon_z_m01s30i202_2.nc
+cv575a_1_day_m01s30i204_3.nc     cv575a_1_mon_z_m01s30i204_2.nc
+cv575a_1_day_m01s30i207.nc
+
+m01s30i201
+m01s30i202
+m01s30i204
+m01s30i205
+m01s30i207
+
+6hr_pt, day, day_z, mon, mon_z
+
+
+$ for stash in 1 2 4 5 7 ; do stash -c 3020${stash} -v 11.6 ;done
+Using version 11.6 STASHmaster - submodel A
+
+
+* Item found in STASHmaster as:
+*
+*   Section      : 30
+*   Item         : 201
+*   PP Code      : 56
+*   Name         : U COMPNT OF WIND ON P LEV/UV GRID
+
+Using version 11.6 STASHmaster - submodel A
+
+
+* Item found in STASHmaster as:
+*
+*   Section      : 30
+*   Item         : 202
+*   PP Code      : 57
+*   Name         : V COMPNT OF WIND ON P LEV/UV GRID
+
+Using version 11.6 STASHmaster - submodel A
+
+
+* Item found in STASHmaster as:
+*
+*   Section      : 30
+*   Item         : 204
+*   PP Code      : 16
+*   Name         : TEMPERATURE ON P LEV/UV GRID
+
+Using version 11.6 STASHmaster - submodel A
+
+
+* Item found in STASHmaster as:
+*
+*   Section      : 30
+*   Item         : 205
+*   PP Code      : 95
+*   Name         : SPECIFIC HUMIDITY ON P LEV/UV GRID
+
+Using version 11.6 STASHmaster - submodel A
+
+
+* Item found in STASHmaster as:
+*
+*   Section      : 30
+*   Item         : 207
+*   PP Code      : 1
+*   Name         : GEOPOTENTIAL HEIGHT ON P LEV/UV GRID
+
+
+
+--
+
+
+
+$ stash -r '(?=.*heavy)(?=.*p lev/uv grid)'
+Using version 14.2 STASHmaster - submodel A
+
+
+* Item found in STASHmaster as:
+*
+*   Section      : 30
+*   Item         : 301
+*   PP Code      : 1335
+*   Name         : HEAVYSIDE FN ON P LEV/UV GRID
+
+--
+
+looks like each of the relevant files in the full output dataset only has one heaviside diagnostic in which is good because it removes any potential ambiguity about which one is the right one.
