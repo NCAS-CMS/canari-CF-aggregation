@@ -1,4 +1,5 @@
 HIST2
+output*.ipynb
 valid*report*
 files-to-fix.txt
 SSP370
